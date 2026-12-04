@@ -1,8 +1,9 @@
 # Dependencias: se reinstalan con `npm install`
 node_modules/
 
-# Builds: electron-builder escribe en C:\AI-DECK\dist, pero por si se cambia la salida
+# Builds: electron-builder escribe en C:\AI-DECK\dist, cargo en target/
 dist/
+target/
 *.exe
 *.blockmap
 builder-debug.yml
