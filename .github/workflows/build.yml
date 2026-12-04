@@ -1,9 +1,7 @@
-# Compila el instalador y el portable en un runner limpio de Windows, desde el
-# codigo del repo. SignPath solo firma binarios construidos asi, nunca en un PC.
-#
-# - Manual (pestana Actions > Build > Run workflow): compila y deja los .exe como artefacto.
-# - Al subir un tag v* (git tag v1.2.0 && git push --tags): ademas crea una release
-#   en borrador con los .exe, para revisarla y publicarla a mano.
+# Compila AI DECK (Rust nativo) para Windows, Linux y macOS en runners limpios.
+# - Manual (Actions > Build > Run workflow): compila y sube los binarios como artefactos.
+# - Al subir un tag v* (git tag v2.0.0 && git push --tags): crea una release en borrador
+#   con los binarios de cada plataforma listos para revisar y publicar.
 name: Build
 
 on:
@@ -15,51 +13,75 @@ permissions:
   contents: write
 
 jobs:
-  windows:
-    runs-on: windows-latest
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin: ai-deck.exe
+            asset: ai-deck-windows-x64.exe
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bin: ai-deck
+            asset: ai-deck-linux-x64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bin: ai-deck
+            asset: ai-deck-macos-arm64
+
+    runs-on: ${{ matrix.os }}
+
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - name: Instalar dependencias de sistema (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libwayland-dev
+
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          node-version: 22
-          cache: npm
+          targets: ${{ matrix.target }}
 
-      - run: npm ci
+      - uses: Swatinem/rust-cache@v2
 
-      # La salida local es C:\AI-DECK\dist (fuera de OneDrive); en CI se deja dentro
-      # del workspace. Se llama a electron-builder directo para saltar `postdist`.
-      # bash y no pwsh: PowerShell parte `-c.directories.output=dist` por el punto.
-      - name: Compilar
+      - name: Ejecutar tests
+        run: cargo test
+
+      - name: Compilar release
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Preparar artefacto
         shell: bash
-        run: npx electron-builder --win --publish never --config.directories.output=dist
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/${{ matrix.asset }}"
 
       - name: Subir artefacto
-        id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: ai-deck-windows
-          path: |
-            dist/*.exe
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
           if-no-files-found: error
 
-      # Firma con SignPath: se activa cuando el proyecto este aprobado y existan
-      # el secreto SIGNPATH_API_TOKEN y los datos de la organizacion.
-      # - uses: signpath/github-action-submit-signing-request@v1
-      #   with:
-      #     api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-      #     organization-id: '<id de organizacion>'
-      #     project-slug: 'ai-deck'
-      #     signing-policy-slug: 'release-signing'
-      #     github-artifact-id: ${{ steps.upload.outputs.artifact-id }}
-      #     wait-for-completion: true
-      #     output-artifact-directory: dist/signed
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
 
-      - name: Release en borrador
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Crear release en borrador
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: pwsh
         run: |
-          $exes = Get-ChildItem dist -Filter *.exe | ForEach-Object FullName
-          gh release create $env:GITHUB_REF_NAME @exes --draft --title "AI DECK $($env:GITHUB_REF_NAME.TrimStart('v'))" --generate-notes
+          gh release create "$GITHUB_REF_NAME" artifacts/* \
+            --draft \
+            --title "AI DECK ${GITHUB_REF_NAME#v}" \
+            --generate-notes
