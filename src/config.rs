@@ -112,6 +112,10 @@ pub struct Config {
     pub workspaces: std::collections::HashMap<String, SavedLayout>,
     #[serde(rename = "sidebarOpen", default)]
     pub sidebar_open: Option<bool>,
+    #[serde(rename = "memoryFile", default)]
+    pub memory_file: Option<String>,
+    #[serde(rename = "workspaceMemories", default)]
+    pub workspace_memories: std::collections::HashMap<String, String>,
 }
 
 pub fn read_config() -> Config {
@@ -206,5 +210,16 @@ pub fn remove_recent_folder(folder: &str) {
     let mut cfg = read_config();
     cfg.recent_folders.retain(|f| f != folder);
     cfg.workspaces.remove(folder);
+    write_config(&cfg);
+}
+
+pub fn update_workspace_memory(folder: &str, path: Option<String>) {
+    let mut cfg = read_config();
+    if let Some(p) = path {
+        cfg.workspace_memories.insert(folder.to_string(), p.clone());
+        cfg.memory_file = Some(p);
+    } else {
+        cfg.workspace_memories.remove(folder);
+    }
     write_config(&cfg);
 }

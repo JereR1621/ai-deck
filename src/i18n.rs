@@ -274,6 +274,32 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         (Lang::Es, "removeRecent") => "Quitar de recientes",
         (Lang::En, "removeRecent") => "Remove from recent",
 
+        // --- memoria .md (v2.1) ---
+        (Lang::Es, "secMemory") => "MEMORIA (.MD)",
+        (Lang::En, "secMemory") => "MEMORY (.MD)",
+        (Lang::Es, "memoryBtn") => "MEM",
+        (Lang::En, "memoryBtn") => "MEM",
+        (Lang::Es, "memoryPick") => "ELEGIR .MD",
+        (Lang::En, "memoryPick") => "PICK .MD",
+        (Lang::Es, "memoryEdit") => "EDITAR",
+        (Lang::En, "memoryEdit") => "EDIT",
+        (Lang::Es, "memoryInject") => "INYECTAR",
+        (Lang::En, "memoryInject") => "INJECT",
+        (Lang::Es, "memoryInjectTip") => "Enviar el archivo de memoria .md como contexto a esta consola",
+        (Lang::En, "memoryInjectTip") => "Send the active .md memory file as context to this console",
+        (Lang::Es, "memoryInjectAllTip") => "Inyectar el archivo .md en la consola activa (o todas si no hay foco)",
+        (Lang::En, "memoryInjectAllTip") => "Inject the .md file into the active console (or all if unfocused)",
+        (Lang::Es, "memoryModalTitle") => "MEMORIA DE CONTEXTO (.MD)",
+        (Lang::En, "memoryModalTitle") => "CONTEXT MEMORY (.MD)",
+        (Lang::Es, "noMemory") => "sin archivo .md asignado",
+        (Lang::En, "noMemory") => "no .md file assigned",
+        (Lang::Es, "memorySaved") => "memoria .md guardada",
+        (Lang::En, "memorySaved") => ".md memory saved",
+        (Lang::Es, "memoryInjected") => "contexto .md inyectado en la consola",
+        (Lang::En, "memoryInjected") => ".md context injected into console",
+        (Lang::Es, "memoryPickTitle") => "Elegir archivo de memoria (.md)",
+        (Lang::En, "memoryPickTitle") => "Choose memory file (.md)",
+
         _ => "",
     }
 }

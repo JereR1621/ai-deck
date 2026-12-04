@@ -1,6 +1,6 @@
 [package]
 name = "ai-deck"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 description = "Consolas de agentes IA (Claude Code, Antigravity, DeepSeek, OpenCode) en una sola app de escritorio nativa"
 license = "MIT"

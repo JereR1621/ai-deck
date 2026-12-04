@@ -95,6 +95,12 @@ pub struct AiDeckApp {
     broadcast_excluded: HashSet<usize>,
     update_info: Option<UpdateInfo>,
 
+    memory_file: Option<String>,
+    workspace_memories: std::collections::HashMap<String, String>,
+    memory_modal_open: bool,
+    memory_editor_path: String,
+    memory_editor_text: String,
+
     usage: Option<UsageReport>,
     usage_busy: bool,
     last_usage_at: Option<Instant>,
@@ -202,6 +208,11 @@ impl AiDeckApp {
             broadcast_input: String::new(),
             broadcast_excluded: HashSet::new(),
             update_info: None,
+            memory_file: cfg.memory_file,
+            workspace_memories: cfg.workspace_memories,
+            memory_modal_open: false,
+            memory_editor_path: String::new(),
+            memory_editor_text: String::new(),
             usage: None,
             usage_busy: false,
             last_usage_at: None,
@@ -679,6 +690,98 @@ impl AiDeckApp {
 
     fn save_prefs(&self) {
         config::update_prefs(self.theme.code(), self.palette.code(), self.lang.code());
+    }
+
+    fn active_memory_path(&self) -> Option<String> {
+        if let Some(p) = self.workspace_memories.get(&self.folder) {
+            if Path::new(p).is_file() {
+                return Some(p.clone());
+            }
+        }
+        for name in ["AI-DECK-MEMORY.md", "MEMORY.md", "CLAUDE.md", "AGENTS.md"] {
+            let cand = Path::new(&self.folder).join(name);
+            if cand.is_file() {
+                return Some(cand.to_string_lossy().into_owned());
+            }
+        }
+        if let Some(ref g) = self.memory_file {
+            if Path::new(g).is_file() {
+                return Some(g.clone());
+            }
+        }
+        None
+    }
+
+    fn pick_memory_file(&mut self) {
+        let mut dlg = rfd::FileDialog::new()
+            .set_title(i18n::t(self.lang, "memoryPickTitle"))
+            .add_filter("Markdown", &["md", "markdown"]);
+        if Path::new(&self.folder).is_dir() {
+            dlg = dlg.set_directory(&self.folder);
+        }
+        if let Some(picked) = dlg.pick_file() {
+            let p = picked.to_string_lossy().into_owned();
+            self.workspace_memories.insert(self.folder.clone(), p.clone());
+            self.memory_file = Some(p.clone());
+            config::update_workspace_memory(&self.folder, Some(p.clone()));
+            self.memory_editor_path = p.clone();
+            self.memory_editor_text = std::fs::read_to_string(&p).unwrap_or_default();
+            self.say(i18n::t(self.lang, "memorySaved"), false);
+        }
+    }
+
+    fn open_memory_modal(&mut self) {
+        if let Some(p) = self.active_memory_path() {
+            self.memory_editor_path = p.clone();
+            self.memory_editor_text = std::fs::read_to_string(&p).unwrap_or_default();
+        } else {
+            let default_p = Path::new(&self.folder)
+                .join("AI-DECK-MEMORY.md")
+                .to_string_lossy()
+                .into_owned();
+            self.memory_editor_path = default_p;
+            self.memory_editor_text.clear();
+        }
+        self.memory_modal_open = true;
+    }
+
+    fn inject_memory_into(&mut self, target_win_id: Option<usize>) {
+        let Some(path) = self.active_memory_path() else {
+            self.say(i18n::t(self.lang, "noMemory"), true);
+            return;
+        };
+        let prompt = match self.lang {
+            Lang::Es => format!(
+                "Lee el archivo '{}' para cargar el contexto del proyecto antes de continuar.\r",
+                path
+            ),
+            Lang::En => format!(
+                "Read the file '{}' to load the project context before continuing.\r",
+                path
+            ),
+        };
+
+        let mut sent = 0usize;
+        if let Some(wid) = target_win_id.or(self.active_win) {
+            if let Some(w) = self.wins.iter().find(|w| w.id == wid && w.alive && !w.install) {
+                if let Some(ref t) = w.term {
+                    t.write_bytes(prompt.as_bytes());
+                    sent += 1;
+                }
+            }
+        } else {
+            for w in &self.wins {
+                if w.alive && !w.install {
+                    if let Some(ref t) = w.term {
+                        t.write_bytes(prompt.as_bytes());
+                        sent += 1;
+                    }
+                }
+            }
+        }
+        if sent > 0 {
+            self.say(i18n::t(self.lang, "memoryInjected"), false);
+        }
     }
 
     fn check_timers_and_focus(&mut self, ctx: &egui::Context) {
@@ -1310,6 +1413,10 @@ impl eframe::App for AiDeckApp {
             let mut sb_close: Option<usize> = None;
             let mut sb_switch: Option<String> = None;
             let mut sb_remove_recent: Option<String> = None;
+            let mut sb_pick_mem = false;
+            let mut sb_edit_mem = false;
+            let mut sb_inject_mem = false;
+            let active_mem = self.active_memory_path();
 
             egui::SidePanel::left("sessions_sidebar")
                 .exact_width(228.0)
@@ -1554,6 +1661,67 @@ impl eframe::App for AiDeckApp {
                                         ui.add_space(6.0);
                                     }
                                 }
+
+                                // --- MEMORIA (.MD) ---
+                                ui.add_space(12.0);
+                                ui.label(
+                                    egui::RichText::new(i18n::t(self.lang, "secMemory"))
+                                        .monospace()
+                                        .size(10.0)
+                                        .strong()
+                                        .color(tok.muted),
+                                );
+                                ui.add_space(4.0);
+
+                                let mem_name = active_mem
+                                    .as_deref()
+                                    .and_then(|p| Path::new(p).file_name())
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| i18n::t(self.lang, "noMemory").to_string());
+                                let (mr, mresp) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width() - 4.0, 26.0),
+                                    Sense::click(),
+                                );
+                                ui.painter().rect_filled(mr, CornerRadius::same(4), tok.surface);
+                                ui.painter().rect_stroke(mr, CornerRadius::same(4), Stroke::new(1.5_f32, tok.ink), StrokeKind::Inside);
+                                let mclip = ui.painter().with_clip_rect(mr.shrink2(Vec2::new(6.0, 0.0)));
+                                mclip.text(
+                                    Pos2::new(mr.min.x + 7.0, mr.center().y),
+                                    Align2::LEFT_CENTER,
+                                    &mem_name,
+                                    FontId::monospace(10.5),
+                                    if active_mem.is_some() { tok.ink } else { tok.muted },
+                                );
+                                if let Some(ref full) = active_mem {
+                                    mresp.clone().on_hover_text(full);
+                                }
+                                if mresp.clicked() {
+                                    sb_edit_mem = true;
+                                }
+
+                                ui.add_space(6.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::splat(5.0);
+                                    if retro_button(ui, i18n::t(self.lang, "memoryPick"), &tok, false, false, None).clicked() {
+                                        sb_pick_mem = true;
+                                    }
+                                    if retro_button(ui, i18n::t(self.lang, "memoryEdit"), &tok, false, false, None).clicked() {
+                                        sb_edit_mem = true;
+                                    }
+                                    if active_mem.is_some()
+                                        && retro_button(
+                                            ui,
+                                            i18n::t(self.lang, "memoryInject"),
+                                            &tok,
+                                            false,
+                                            true,
+                                            Some(i18n::t(self.lang, "memoryInjectAllTip")),
+                                        )
+                                        .clicked()
+                                    {
+                                        sb_inject_mem = true;
+                                    }
+                                });
                             });
                         },
                     );
@@ -1572,6 +1740,15 @@ impl eframe::App for AiDeckApp {
             }
             if let Some(f) = sb_switch {
                 self.switch_workspace(f, ctx);
+            }
+            if sb_pick_mem {
+                self.pick_memory_file();
+            }
+            if sb_edit_mem {
+                self.open_memory_modal();
+            }
+            if sb_inject_mem {
+                self.inject_memory_into(None);
             }
         }
 
@@ -1597,6 +1774,8 @@ impl eframe::App for AiDeckApp {
                 let mut to_focus: Option<usize> = None;
                 let mut dbl_clicked: Option<usize> = None;
                 let mut open_picker_req: Option<(usize, Pos2)> = None;
+                let mut to_inject_mem: Option<usize> = None;
+                let has_mem_file = self.active_memory_path().is_some();
 
                 let win_count = self.wins.len();
                 for idx in 0..win_count {
@@ -1660,7 +1839,7 @@ impl eframe::App for AiDeckApp {
                         Stroke::new(2.0_f32, tok.ink),
                     );
 
-                    // Botones de la barra (X y Snap)
+                    // Botones de la barra (X, Snap y opcional MEM)
                     let x_rect = Rect::from_min_size(
                         Pos2::new(bar_rect.max.x - 28.0, bar_rect.min.y + 4.0),
                         Vec2::new(22.0, 20.0),
@@ -1669,12 +1848,39 @@ impl eframe::App for AiDeckApp {
                         Pos2::new(x_rect.min.x - 28.0, bar_rect.min.y + 4.0),
                         Vec2::new(24.0, 20.0),
                     );
+                    let mem_btn_rect = if has_mem_file && self.wins[idx].alive && !self.wins[idx].install {
+                        Some(Rect::from_min_size(
+                            Pos2::new(snap_rect.min.x - 36.0, bar_rect.min.y + 4.0),
+                            Vec2::new(32.0, 20.0),
+                        ))
+                    } else {
+                        None
+                    };
 
                     let x_resp = ui.interact(x_rect, ui.id().with(("win_x", win_id)), Sense::click());
                     let snap_resp = ui.interact(snap_rect, ui.id().with(("win_snap", win_id)), Sense::click());
+                    if let Some(mr) = mem_btn_rect {
+                        let m_resp = ui.interact(mr, ui.id().with(("win_mem", win_id)), Sense::click());
+                        let dr = if m_resp.hovered() { mr.translate(Vec2::splat(-1.0)) } else { mr };
+                        ui.painter().rect_filled(dr.translate(Vec2::splat(2.0)), CornerRadius::same(3), tok.shadow);
+                        ui.painter().rect_filled(dr, CornerRadius::same(3), if m_resp.hovered() { tok.install } else { tok.surface });
+                        ui.painter().rect_stroke(dr, CornerRadius::same(3), Stroke::new(1.5_f32, tok.ink), StrokeKind::Inside);
+                        ui.painter().text(
+                            dr.center(),
+                            Align2::CENTER_CENTER,
+                            i18n::t(self.lang, "memoryBtn"),
+                            FontId::monospace(9.5),
+                            tok.ink,
+                        );
+                        m_resp.clone().on_hover_text(i18n::t(self.lang, "memoryInjectTip"));
+                        if m_resp.clicked() {
+                            to_inject_mem = Some(win_id);
+                        }
+                    }
 
                     // Area arrastrable de la barra (excluyendo botones)
-                    let drag_bar_rect = Rect::from_min_max(bar_rect.min, Pos2::new(snap_rect.min.x - 4.0, bar_rect.max.y));
+                    let drag_right = mem_btn_rect.map(|r| r.min.x).unwrap_or(snap_rect.min.x) - 4.0;
+                    let drag_bar_rect = Rect::from_min_max(bar_rect.min, Pos2::new(drag_right, bar_rect.max.y));
                     let bar_resp = ui.interact(drag_bar_rect, ui.id().with(("win_bar", win_id)), Sense::click_and_drag());
 
                     if bar_resp.double_clicked() {
@@ -1739,7 +1945,7 @@ impl eframe::App for AiDeckApp {
                         .as_ref()
                         .map(|t| t.needs_attention)
                         .unwrap_or(false);
-                    let mut sub_right = snap_rect.min.x - 8.0;
+                    let mut sub_right = mem_btn_rect.map(|r| r.min.x).unwrap_or(snap_rect.min.x) - 8.0;
                     if needs_attn {
                         let b_galley = ui.painter().layout_no_wrap(
                             i18n::t(self.lang, "activityDone").to_string(),
@@ -1790,6 +1996,7 @@ impl eframe::App for AiDeckApp {
                     let allow_keys = is_active
                         && self.drag.is_none()
                         && !self.agent_modal_open
+                        && !self.memory_modal_open
                         && !ctx.wants_keyboard_input();
                     let term_clicked = if let Some(ref mut term) = self.wins[idx].term {
                         term.ui(ui, body_rect, &ttheme, &tok, self.lang, allow_keys, time)
@@ -1894,6 +2101,10 @@ impl eframe::App for AiDeckApp {
                         self.picker_for_win = Some((wid, pos));
                     }
                 }
+                if let Some(wid) = to_inject_mem {
+                    self.focus_win(wid);
+                    self.inject_memory_into(Some(wid));
+                }
                 if let Some(wid) = to_close {
                     self.close_win(wid);
                 }
@@ -1907,6 +2118,11 @@ impl eframe::App for AiDeckApp {
         // Modal para agregar/editar agentes propios
         if self.agent_modal_open {
             self.show_agent_modal(ctx, &tok);
+        }
+
+        // Modal editor de memoria .md
+        if self.memory_modal_open {
+            self.show_memory_modal(ctx, &tok);
         }
 
         // Mantener animacion suave del cursor parpadeante y LED
@@ -2318,6 +2534,84 @@ impl AiDeckApp {
         if saved_now {
             self.say(i18n::t(self.lang, "agentSaved"), false);
             self.trigger_detect(None, true, ctx);
+        }
+    }
+
+    fn show_memory_modal(&mut self, ctx: &egui::Context, tok: &UiTokens) {
+        let mut open = self.memory_modal_open;
+        let mut close_clicked = false;
+        let mut pick_clicked = false;
+        let mut save_clicked = false;
+        let mut inject_clicked = false;
+
+        egui::Window::new(i18n::t(self.lang, "memoryModalTitle"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([640.0, 440.0])
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(
+                egui::Frame::NONE
+                    .fill(tok.surface)
+                    .stroke(Stroke::new(2.0_f32, tok.ink))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(14.0),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(&self.memory_editor_path)
+                            .monospace()
+                            .size(10.5)
+                            .color(tok.muted),
+                    );
+                });
+                ui.add_space(6.0);
+
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.memory_editor_text)
+                                .font(FontId::monospace(12.0))
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(18),
+                        );
+                    });
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if retro_button(ui, i18n::t(self.lang, "memoryPick"), tok, false, false, None).clicked() {
+                        pick_clicked = true;
+                    }
+                    if retro_button(ui, i18n::t(self.lang, "save"), tok, false, false, None).clicked() {
+                        save_clicked = true;
+                    }
+                    if retro_button(ui, i18n::t(self.lang, "memoryInject"), tok, false, true, None).clicked() {
+                        inject_clicked = true;
+                    }
+                    if retro_button(ui, i18n::t(self.lang, "close"), tok, false, false, None).clicked() {
+                        close_clicked = true;
+                    }
+                });
+            });
+
+        self.memory_modal_open = open && !close_clicked;
+        if pick_clicked {
+            self.pick_memory_file();
+        }
+        if save_clicked && !self.memory_editor_path.is_empty() {
+            if std::fs::write(&self.memory_editor_path, &self.memory_editor_text).is_ok() {
+                self.workspace_memories
+                    .insert(self.folder.clone(), self.memory_editor_path.clone());
+                self.memory_file = Some(self.memory_editor_path.clone());
+                config::update_workspace_memory(&self.folder, Some(self.memory_editor_path.clone()));
+                self.say(i18n::t(self.lang, "memorySaved"), false);
+            }
+        }
+        if inject_clicked {
+            self.memory_modal_open = false;
+            self.inject_memory_into(None);
         }
     }
 }
