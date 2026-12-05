@@ -1,6 +1,6 @@
 [package]
 name = "ai-deck"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2021"
 description = "Consolas de agentes IA (Claude Code, Antigravity, DeepSeek, OpenCode) en una sola app de escritorio nativa"
 license = "MIT"
@@ -17,9 +17,14 @@ rfd = "0.15"
 dirs = "6"
 chrono = "0.4"
 regex = "1"
-arboard = "3"
 webbrowser = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3", features = ["wayland-data-control"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+arboard = "3"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"

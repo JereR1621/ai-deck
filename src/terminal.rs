@@ -449,6 +449,7 @@ impl PtyTerminal {
                 app_cursor = p.screen().application_cursor();
             }
 
+            let has_paste_event = events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
             for ev in events {
                 match ev {
                     egui::Event::Paste(text) => {
@@ -499,7 +500,9 @@ impl PtyTerminal {
                             continue;
                         }
                         if modifiers.ctrl && modifiers.shift && key == Key::V {
-                            self.paste_clipboard();
+                            if !has_paste_event {
+                                self.paste_clipboard();
+                            }
                             continue;
                         }
                         // Ctrl+C con seleccion copia; sin seleccion manda SIGINT (\x03)
@@ -511,9 +514,11 @@ impl PtyTerminal {
                                 continue;
                             }
                         }
-                        // Ctrl+V pega
+                        // Ctrl+V pega (evitar doble pegado si egui ya emitio Event::Paste)
                         if modifiers.ctrl && !modifiers.shift && !modifiers.alt && key == Key::V {
-                            self.paste_clipboard();
+                            if !has_paste_event {
+                                self.paste_clipboard();
+                            }
                             continue;
                         }
 

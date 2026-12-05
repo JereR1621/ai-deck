@@ -24,6 +24,20 @@ pub fn log_file() -> PathBuf {
     config_dir().join("ai-hub.log")
 }
 
+pub fn deepseek_key_file() -> PathBuf {
+    config_dir().join("deepseek.key")
+}
+
+pub fn read_deepseek_key() -> Option<String> {
+    let raw = fs::read_to_string(deepseek_key_file()).ok()?;
+    let trimmed = raw.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
 pub fn log(msg: &str, level: &str) {
     let line = format!("{} [{}] {}\n", Utc::now().to_rfc3339(), level, msg);
     if let Ok(_g) = LOG_LOCK.lock() {

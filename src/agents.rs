@@ -73,10 +73,115 @@ pub fn set_current_path(p: String) {
     }
 }
 
+#[cfg(not(windows))]
+fn posix_shell() -> &'static str {
+    if Path::new("/bin/bash").is_file() {
+        "/bin/bash"
+    } else {
+        "/bin/sh"
+    }
+}
+
+#[cfg(not(windows))]
+fn merge_unix_paths(sources: &[String]) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for src in sources {
+        for part in src.split(':') {
+            let p = part.trim();
+            if !p.is_empty() && seen.insert(p.to_string()) {
+                out.push(p.to_string());
+            }
+        }
+    }
+    out.join(":")
+}
+
+#[cfg(not(windows))]
+fn refresh_unix_path() -> String {
+    let mut sources = Vec::new();
+    if let Ok(env_p) = std::env::var("PATH") {
+        sources.push(env_p);
+    }
+    let user_shell = default_shell();
+    let is_fish = Path::new(&user_shell)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.eq_ignore_ascii_case("fish"))
+        .unwrap_or(false);
+
+    if is_fish {
+        if let Ok(out) = Command::new(&user_shell)
+            .args(["-lc", "string join : $PATH"])
+            .output()
+        {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                sources.push(s);
+            }
+        }
+    } else if let Ok(out) = Command::new(&user_shell)
+        .args(["-lc", "printf '%s' \"$PATH\""])
+        .output()
+    {
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !s.is_empty() {
+            sources.push(s);
+        }
+    }
+
+    if let Ok(out) = Command::new(posix_shell())
+        .args(["-lc", "printf '%s' \"$PATH\""])
+        .output()
+    {
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !s.is_empty() {
+            sources.push(s);
+        }
+    }
+
+    if let Some(home) = dirs::home_dir() {
+        for rel in [
+            ".local/bin",
+            ".opencode/bin",
+            ".deepseek/bin",
+            ".cargo/bin",
+            ".npm-global/bin",
+            ".bun/bin",
+            ".volta/bin",
+            ".asdf/shims",
+            ".mise/shims",
+        ] {
+            let dir = home.join(rel);
+            if dir.is_dir() {
+                sources.push(dir.to_string_lossy().into_owned());
+            }
+        }
+    }
+    sources.push("/usr/local/bin:/usr/bin:/bin".to_string());
+
+    let merged = merge_unix_paths(&sources);
+    if !merged.is_empty() {
+        set_current_path(merged.clone());
+    }
+    merged
+}
+
 pub fn shell_env() -> Vec<(String, String)> {
+    let mut has_ds_key = false;
     let mut env: Vec<(String, String)> = std::env::vars()
-        .filter(|(k, _)| !k.eq_ignore_ascii_case("path") && !k.eq_ignore_ascii_case("term"))
+        .filter(|(k, v)| {
+            if k.eq_ignore_ascii_case("DEEPSEEK_API_KEY") && !v.trim().is_empty() {
+                has_ds_key = true;
+            }
+            !k.eq_ignore_ascii_case("path") && !k.eq_ignore_ascii_case("term")
+        })
         .collect();
+    if !has_ds_key {
+        if let Some(saved_key) = config::read_deepseek_key() {
+            env.push(("DEEPSEEK_API_KEY".to_string(), saved_key));
+        }
+    }
     env.push(("TERM".to_string(), "xterm-256color".to_string()));
     #[cfg(windows)]
     env.push(("Path".to_string(), current_path()));
@@ -137,11 +242,18 @@ pub fn base_agents() -> Vec<AgentDef> {
         }),
         Some(
             [
+                "if [ -z \"$DEEPSEEK_API_KEY\" ] && [ -f \"$HOME/.config/ai-hub/deepseek.key\" ]; then",
+                " export DEEPSEEK_API_KEY=\"$(cat \"$HOME/.config/ai-hub/deepseek.key\")\";",
+                "fi;",
                 "if [ -z \"$DEEPSEEK_API_KEY\" ]; then",
                 " echo '{dsNeedKey}';",
                 " echo '{dsGetKey}';",
-                " read -s -p '{dsPrompt}: ' k; echo '';",
-                " if [ -n \"$k\" ]; then export DEEPSEEK_API_KEY=\"$k\"; echo '{dsSaved}'; fi;",
+                " read -r -s -p '{dsPrompt}: ' k; echo '';",
+                " if [ -n \"$k\" ]; then",
+                "  mkdir -p \"$HOME/.config/ai-hub\";",
+                "  (umask 077 && printf '%s' \"$k\" > \"$HOME/.config/ai-hub/deepseek.key\");",
+                "  export DEEPSEEK_API_KEY=\"$k\"; echo '{dsSaved}';",
+                " fi;",
                 "fi;",
                 "if [ -z \"$DEEPSEEK_API_KEY\" ]; then echo '{dsNoKey}'; else",
                 " echo '{dsOpening}';",
@@ -276,7 +388,17 @@ pub fn which_exe(name: &str) -> Option<String> {
             "AppData\\Local\\Programs",
         ];
         #[cfg(not(windows))]
-        let extras = [".local/bin", ".opencode/bin", ".deepseek/bin", ".cargo/bin"];
+        let extras = [
+            ".local/bin",
+            ".opencode/bin",
+            ".deepseek/bin",
+            ".cargo/bin",
+            ".npm-global/bin",
+            ".bun/bin",
+            ".volta/bin",
+            ".asdf/shims",
+            ".mise/shims",
+        ];
         for e in extras {
             dirs_to_search.push(home.join(e));
         }
@@ -406,13 +528,24 @@ pub fn detect_with_shell(names: &[String]) -> HashMap<String, String> {
 
     #[cfg(not(windows))]
     {
-        let shell = default_shell();
+        let merged_path = refresh_unix_path();
         let script = names
             .iter()
-            .map(|n| format!("p=$(command -v '{}' 2>/dev/null); [ -n \"$p\" ] && printf '{}\\t%s\\n' \"$p\"", n.replace('\'', "'\\''"), n))
+            .map(|n| {
+                format!(
+                    "p=$(command -v '{}' 2>/dev/null); [ -n \"$p\" ] && printf '{}\\t%s\\n' \"$p\"",
+                    n.replace('\'', "'\\''"),
+                    n
+                )
+            })
             .collect::<Vec<_>>()
             .join("; ");
-        if let Ok(out) = Command::new(&shell).args(["-lc", &script]).output() {
+        let mut cmd = Command::new(posix_shell());
+        cmd.args(["-c", &script]);
+        if !merged_path.is_empty() {
+            cmd.env("PATH", &merged_path);
+        }
+        if let Ok(out) = cmd.output() {
             let stdout = String::from_utf8_lossy(&out.stdout);
             for line in stdout.lines() {
                 if let Some((n, p)) = line.split_once('\t') {
@@ -598,9 +731,15 @@ pub fn build_spawn_command(
             return (shell.clone(), vec!["-i".into()], shell);
         }
 
+        let quoted_shell = format!("'{}'", shell.replace('\'', "'\\''"));
         let invoke = if install {
             let cmd = agent.install.as_ref().map(|i| i.cmd.as_str()).unwrap_or("");
-            format!("printf '\\033[36m> %s\\033[0m\\n' '{}'; {}; exec {}", cmd.replace('\'', "'\\''"), cmd, shell)
+            format!(
+                "printf '\\033[36m> %s\\033[0m\\n' '{}'; {}; exec {} -i",
+                cmd.replace('\'', "'\\''"),
+                cmd,
+                quoted_shell
+            )
         } else {
             let exe_name = agent.exe.as_deref().unwrap_or("");
             let run = match &exe_path {
@@ -637,7 +776,7 @@ pub fn build_spawn_command(
             } else {
                 run
             };
-            format!("{}; exec {}", body, shell)
+            format!("{}; exec {} -i", body, quoted_shell)
         };
 
         let label = if install {
@@ -660,7 +799,7 @@ pub fn build_spawn_command(
             l
         };
 
-        (shell, vec!["-i".into(), "-c".into(), invoke], label)
+        (posix_shell().to_string(), vec!["-c".into(), invoke], label)
     }
 }
 
@@ -681,9 +820,8 @@ pub fn run_shell_capture(cmd_str: &str) -> String {
     }
     #[cfg(not(windows))]
     {
-        let shell = default_shell();
-        let mut cmd = Command::new(&shell);
-        cmd.args(["-lc", cmd_str])
+        let mut cmd = Command::new(posix_shell());
+        cmd.args(["-c", cmd_str])
             .current_dir(&cwd)
             .env_clear()
             .envs(shell_env());

@@ -90,6 +90,7 @@ pub struct AiDeckApp {
     workspaces_open: bool,
     agent_modal_open: bool,
     agent_form: AgentForm,
+    pending_install: Option<AgentDef>,
     broadcast_open: bool,
     broadcast_input: String,
     broadcast_excluded: HashSet<usize>,
@@ -204,6 +205,7 @@ impl AiDeckApp {
             workspaces_open: false,
             agent_modal_open: false,
             agent_form: AgentForm::default(),
+            pending_install: None,
             broadcast_open: false,
             broadcast_input: String::new(),
             broadcast_excluded: HashSet::new(),
@@ -529,41 +531,16 @@ impl AiDeckApp {
         }
     }
 
-    fn install_agent(&mut self, agent: AgentDef, ctx: &egui::Context) {
-        let Some(ref inst) = agent.install else {
+    fn install_agent(&mut self, agent: AgentDef) {
+        if agent.install.is_none() {
             self.say(i18n::t(self.lang, "noAutoInstall"), true);
             return;
-        };
-        let how = {
-            let tr = i18n::t(self.lang, &inst.how_key);
-            if tr.is_empty() {
-                inst.how_key.as_str()
-            } else {
-                tr
-            }
-        };
-        let (title, body) = i18n::t_install_dialog(self.lang, &agent.title, how, &inst.cmd);
-        let res = rfd::MessageDialog::new()
-            .set_title(&title)
-            .set_description(&body)
-            .set_buttons(rfd::MessageButtons::OkCancelCustom(
-                i18n::t(self.lang, "install").into(),
-                i18n::t(self.lang, "cancel").into(),
-            ))
-            .show();
-
-        let confirmed = matches!(res, rfd::MessageDialogResult::Ok)
-            || matches!(res, rfd::MessageDialogResult::Custom(ref s) if s == i18n::t(self.lang, "install"));
-        config::log_info(&format!(
-            "confirmacion instalar {}: {}",
-            agent.id,
-            if confirmed { "si" } else { "no" }
-        ));
-        if !confirmed {
-            self.say(i18n::t(self.lang, "installCancelled"), false);
-            return;
         }
+        self.pending_install = Some(agent);
+    }
 
+    fn confirm_install_agent(&mut self, agent: AgentDef, ctx: &egui::Context) {
+        config::log_info(&format!("confirmacion instalar {}: si", agent.id));
         self.say(i18n::t_installing(self.lang, &agent.title), false);
         let aid = agent.id.clone();
         self.open_agent(agent, true, false, None, ctx);
@@ -1122,7 +1099,7 @@ impl eframe::App for AiDeckApp {
                             );
                             if resp.clicked() {
                                 if installable {
-                                    self.install_agent(a, ctx);
+                                    self.install_agent(a);
                                 } else {
                                     self.open_agent(a, false, false, None, ctx);
                                 }
@@ -1997,6 +1974,7 @@ impl eframe::App for AiDeckApp {
                         && self.drag.is_none()
                         && !self.agent_modal_open
                         && !self.memory_modal_open
+                        && self.pending_install.is_none()
                         && !ctx.wants_keyboard_input();
                     let term_clicked = if let Some(ref mut term) = self.wins[idx].term {
                         term.ui(ui, body_rect, &ttheme, &tok, self.lang, allow_keys, time)
@@ -2123,6 +2101,11 @@ impl eframe::App for AiDeckApp {
         // Modal editor de memoria .md
         if self.memory_modal_open {
             self.show_memory_modal(ctx, &tok);
+        }
+
+        // Modal de confirmacion para instalar un agente
+        if self.pending_install.is_some() {
+            self.show_install_modal(ctx, &tok);
         }
 
         // Mantener animacion suave del cursor parpadeante y LED
@@ -2614,6 +2597,104 @@ impl AiDeckApp {
             self.inject_memory_into(None);
         }
     }
+
+    fn show_install_modal(&mut self, ctx: &egui::Context, tok: &UiTokens) {
+        let Some(agent) = self.pending_install.clone() else {
+            return;
+        };
+        let Some(ref inst) = agent.install else {
+            self.pending_install = None;
+            return;
+        };
+        let how = {
+            let tr = i18n::t(self.lang, &inst.how_key);
+            if tr.is_empty() {
+                inst.how_key.as_str()
+            } else {
+                tr
+            }
+        };
+        let (title, body) = i18n::t_install_dialog(self.lang, &agent.title, how, &inst.cmd);
+        let mut open = true;
+        let mut confirmed = false;
+        let mut cancelled = ctx.input(|i| i.key_pressed(Key::Escape));
+
+        egui::Window::new(title.to_uppercase())
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(
+                egui::Frame::NONE
+                    .fill(tok.surface)
+                    .stroke(Stroke::new(2.0_f32, tok.ink))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(16.0),
+            )
+            .show(ctx, |ui| {
+                ui.set_max_width(480.0);
+                let intro = body.split(&inst.cmd).next().unwrap_or(&body).trim();
+                ui.label(
+                    egui::RichText::new(intro)
+                        .monospace()
+                        .size(12.0)
+                        .color(tok.ink),
+                );
+                ui.add_space(10.0);
+                egui::Frame::NONE
+                    .fill(tok.surface_2)
+                    .stroke(Stroke::new(1.5_f32, tok.ink))
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(10.0)
+                    .show(ui, |ui| {
+                        ui.set_min_width(440.0);
+                        ui.label(
+                            egui::RichText::new(&inst.cmd)
+                                .monospace()
+                                .size(11.5)
+                                .strong()
+                                .color(tok.ink),
+                        );
+                    });
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if retro_button(
+                        ui,
+                        &i18n::t(self.lang, "install").to_uppercase(),
+                        tok,
+                        false,
+                        true,
+                        None,
+                    )
+                    .clicked()
+                    {
+                        confirmed = true;
+                    }
+                    if retro_button(
+                        ui,
+                        &i18n::t(self.lang, "cancel").to_uppercase(),
+                        tok,
+                        false,
+                        false,
+                        None,
+                    )
+                    .clicked()
+                    {
+                        cancelled = true;
+                    }
+                });
+            });
+
+        if confirmed {
+            self.pending_install = None;
+            self.confirm_install_agent(agent, ctx);
+        } else if cancelled || !open {
+            self.pending_install = None;
+            config::log_info(&format!("confirmacion instalar {}: no", agent.id));
+            self.say(i18n::t(self.lang, "installCancelled"), false);
+        }
+    }
 }
 
 /// Carga una fuente monospace del sistema con buen soporte Unicode/box-drawing para las TUI de agentes.
@@ -2626,12 +2707,27 @@ fn install_system_mono_font(ctx: &egui::Context) {
         "C:\\Windows\\Fonts\\lucon.ttf",
     ];
     #[cfg(target_os = "linux")]
-    let candidates = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-        "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf",
-        "/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf",
+    let mut candidates: Vec<String> = vec![
+        "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf".into(),
+        "/usr/share/fonts/TTF/DejaVuSansMono.ttf".into(),
+        "/usr/share/fonts/TTF/LiberationMono-Regular.ttf".into(),
+        "/usr/share/fonts/noto/NotoSansMono-Regular.ttf".into(),
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf".into(),
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf".into(),
+        "/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf".into(),
     ];
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = std::process::Command::new("fc-match")
+            .args(["monospace", "-f", "%{file}"])
+            .output()
+        {
+            let fc_path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !fc_path.is_empty() && !candidates.contains(&fc_path) {
+                candidates.push(fc_path);
+            }
+        }
+    }
     #[cfg(target_os = "macos")]
     let candidates = [
         "/System/Library/Fonts/Menlo.ttc",
@@ -2639,7 +2735,7 @@ fn install_system_mono_font(ctx: &egui::Context) {
     ];
 
     for path in candidates {
-        if let Ok(bytes) = std::fs::read(path) {
+        if let Ok(bytes) = std::fs::read(&path) {
             let mut fonts = egui::FontDefinitions::default();
             fonts.font_data.insert(
                 "sys_mono".to_owned(),
